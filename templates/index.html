@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Claude Chatbot</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <div class="container">
+        <aside class="sidebar">
+            <button id="new-chat-btn" class="new-chat-btn">+ New Chat</button>
+            <button id="new-voice-btn" class="new-voice-btn">+ New Voice</button>
+            <div id="chat-list" class="chat-list"></div>
+        </aside>
+
+        <main class="chat-area">
+            <div id="messages" class="messages">
+                <div class="welcome-message">
+                    <h2>Welcome to Claude Chatbot</h2>
+                    <p>Start a new chat or select an existing one.</p>
+                </div>
+            </div>
+
+            <div id="text-input-area" class="chat-form">
+                <input
+                    type="text"
+                    id="message-input"
+                    placeholder="Type your message..."
+                    autocomplete="off"
+                    disabled
+                >
+                <button type="button" id="send-btn" disabled>Send</button>
+            </div>
+
+            <div id="voice-input-area" class="voice-form" style="display: none;">
+                <button id="mic-btn" class="mic-btn" disabled>
+                    <span class="mic-icon">MIC</span>
+                    <span class="mic-status">Click to speak</span>
+                </button>
+            </div>
+        </main>
+    </div>
+
+    <script>
+        let currentChatId = null;
+        let isVoiceMode = false;
+        let mediaRecorder = null;
+        let audioChunks = [];
+        let isRecording = false;
+
+        const chatList = document.getElementById('chat-list');
+        const messagesDiv = document.getElementById('messages');
+        const messageInput = document.getElementById('message-input');
+        const sendBtn = document.getElementById('send-btn');
+        const newChatBtn = document.getElementById('new-chat-btn');
+        const newVoiceBtn = document.getElementById('new-voice-btn');
+        const textInputArea = document.getElementById('text-input-area');
+        const voiceInputArea = document.getElementById('voice-input-area');
+        const micBtn = document.getElementById('mic-btn');
+        const micStatus = micBtn.querySelector('.mic-status');
+
+        async function loadChats() {
+            const response = await fetch('/api/chats');
+            const chats = await response.json();
+
+            chatList.innerHTML = '';
+            chats.forEach(chat => {
+                const chatItem = document.createElement('div');
+                const isVoice = chat.id.startsWith('voice-');
+                chatItem.className = 'chat-item' + (chat.id === currentChatId ? ' active' : '');
+                chatItem.innerHTML = `
+                    <span class="chat-title">${isVoice ? 'Voice' : 'Chat'} ${chat.id.replace('voice-', '').slice(0, 6)}...</span>
+                    <button class="delete-btn" data-id="${chat.id}">x</button>
+                `;
+                chatItem.addEventListener('click', (e) => {
+                    if (!e.target.classList.contains('delete-btn')) {
+                        selectChat(chat.id, isVoice);
+                    }
+                });
+                chatList.appendChild(chatItem);
+            });
+
+            document.querySelectorAll('.delete-btn').forEach(btn => {
+                btn.addEventListener('click', async (e) => {
+                    e.stopPropagation();
+                    const id = e.target.dataset.id;
+                    await fetch(`/api/chats/${id}`, { method: 'DELETE' });
+                    if (currentChatId === id) {
+                        currentChatId = null;
+                        isVoiceMode = false;
+                        showWelcome();
+                        hideInputs();
+                    }
+                    loadChats();
+                });
+            });
+        }
+
+        function showWelcome() {
+            messagesDiv.innerHTML = `
+                <div class="welcome-message">
+                    <h2>Welcome to Claude Chatbot</h2>
+                    <p>Start a new chat or select an existing one.</p>
+                </div>
+            `;
+        }
+
+        function hideInputs() {
+            textInputArea.style.display = 'none';
+            voiceInputArea.style.display = 'none';
+            messageInput.disabled = true;
+            sendBtn.disabled = true;
+            micBtn.disabled = true;
+        }
+
+        function showTextInput() {
+            textInputArea.style.display = 'flex';
+            voiceInputArea.style.display = 'none';
+            messageInput.disabled = false;
+            sendBtn.disabled = false;
+        }
+
+        function showVoiceInput() {
+            textInputArea.style.display = 'none';
+            voiceInputArea.style.display = 'flex';
+            micBtn.disabled = false;
+        }
+
+        async function selectChat(chatId, voiceMode = false) {
+            currentChatId = chatId;
+            isVoiceMode = voiceMode;
+
+            if (voiceMode) {
+                showVoiceInput();
+            } else {
+                showTextInput();
+            }
+
+            const response = await fetch(`/api/chats/${chatId}`);
+            const chat = await response.json();
+
+            messagesDiv.innerHTML = '';
+
+            if (chat.messages.length === 0) {
+                messagesDiv.innerHTML = `<div class="empty-chat">No messages yet. ${voiceMode ? 'Click the mic to speak!' : 'Start the conversation!'}</div>`;
+            } else {
+                chat.messages.forEach(msg => {
+                    appendMessage(msg.role, msg.content);
+                });
+            }
+
+            loadChats();
+            if (!voiceMode) {
+                messageInput.focus();
+            }
+        }
+
+        function appendMessage(role, content) {
+            const emptyChat = messagesDiv.querySelector('.empty-chat');
+            if (emptyChat) emptyChat.remove();
+
+            const msgDiv = document.createElement('div');
+            msgDiv.className = `message ${role}`;
+            msgDiv.innerHTML = `
+                <div class="message-role">${role === 'user' ? 'You' : 'Claude'}</div>
+                <div class="message-content">${escapeHtml(content)}</div>
+            `;
+            messagesDiv.appendChild(msgDiv);
+            messagesDiv.scrollTop = messagesDiv.scrollHeight;
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        newChatBtn.addEventListener('click', async () => {
+            const response = await fetch('/api/chats', { method: 'POST' });
+            const { id } = await response.json();
+            await loadChats();
+            selectChat(id, false);
+        });
+
+        newVoiceBtn.addEventListener('click', async () => {
+            const response = await fetch('/api/chats', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ mode: 'voice' })
+            });
+            const { id } = await response.json();
+            await loadChats();
+            selectChat(id, true);
+        });
+
+        sendBtn.addEventListener('click', sendTextMessage);
+        messageInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                sendTextMessage();
+            }
+        });
+
+        async function sendTextMessage() {
+            const message = messageInput.value.trim();
+            if (!message || !currentChatId) return;
+
+            messageInput.value = '';
+            messageInput.disabled = true;
+            sendBtn.disabled = true;
+
+            appendMessage('user', message);
+
+            const loadingDiv = document.createElement('div');
+            loadingDiv.className = 'message assistant loading';
+            loadingDiv.innerHTML = '<div class="message-content">Thinking...</div>';
+            messagesDiv.appendChild(loadingDiv);
+            messagesDiv.scrollTop = messagesDiv.scrollHeight;
+
+            try {
+                const response = await fetch(`/api/chats/${currentChatId}/messages`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ message })
+                });
+
+                loadingDiv.remove();
+
+                if (response.ok) {
+                    const data = await response.json();
+                    appendMessage('assistant', data.content);
+                } else {
+                    const error = await response.json();
+                    appendMessage('assistant', `Error: ${error.error}`);
+                }
+            } catch (err) {
+                loadingDiv.remove();
+                appendMessage('assistant', `Error: ${err.message}`);
+            }
+
+            messageInput.disabled = false;
+            sendBtn.disabled = false;
+            messageInput.focus();
+        }
+
+        micBtn.addEventListener('click', toggleRecording);
+
+        async function toggleRecording() {
+            if (isRecording) {
+                stopRecording();
+            } else {
+                startRecording();
+            }
+        }
+
+        async function startRecording() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                mediaRecorder = new MediaRecorder(stream);
+                audioChunks = [];
+
+                mediaRecorder.ondataavailable = (e) => {
+                    audioChunks.push(e.data);
+                };
+
+                mediaRecorder.onstop = async () => {
+                    const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
+                    stream.getTracks().forEach(track => track.stop());
+                    await sendVoiceMessage(audioBlob);
+                };
+
+                mediaRecorder.start();
+                isRecording = true;
+                micBtn.classList.add('recording');
+                micStatus.textContent = 'Click to stop';
+            } catch (err) {
+                alert('Could not access microphone: ' + err.message);
+            }
+        }
+
+        function stopRecording() {
+            if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+                mediaRecorder.stop();
+                isRecording = false;
+                micBtn.classList.remove('recording');
+                micStatus.textContent = 'Processing...';
+                micBtn.disabled = true;
+            }
+        }
+
+        async function sendVoiceMessage(audioBlob) {
+            const formData = new FormData();
+            formData.append('audio', audioBlob, 'recording.webm');
+
+            try {
+                const response = await fetch(`/api/voice/chats/${currentChatId}/message`, {
+                    method: 'POST',
+                    body: formData
+                });
+
+                if (response.ok) {
+                    const data = await response.json();
+                    appendMessage('user', data.user_text);
+                    appendMessage('assistant', data.assistant_text);
+
+                    const audio = new Audio(`data:audio/mp3;base64,${data.audio}`);
+                    audio.play();
+                } else {
+                    const error = await response.json();
+                    appendMessage('assistant', `Error: ${error.error}`);
+                }
+            } catch (err) {
+                appendMessage('assistant', `Error: ${err.message}`);
+            }
+
+            micBtn.disabled = false;
+            micStatus.textContent = 'Click to speak';
+        }
+
+        loadChats();
+    </script>
+</body>
+</html>
